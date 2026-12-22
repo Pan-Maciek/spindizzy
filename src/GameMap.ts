@@ -1,0 +1,193 @@
+import * as THREE from 'three'
+import Style from './Style'
+import Flat from './objects/Flat'
+import Slide from './objects/Slide'
+import Arrow from './objects/Arrow'
+import Diamond from './entities/Diamond'
+import Color from './Color'
+import Water from './objects/Water'
+import {
+  createGeometry,
+  createLineMaterial,
+  createLineSegments,
+  createMesh,
+  createMeshMaterial
+} from './rendering'
+import type { Collidable, GameContext, MapData, Vec3Tuple } from './types'
+
+interface StyleGroupBuilder {
+  botPoints: number[]
+  topPoints: number[]
+  sidePoints: number[]
+  lightSidePoints: number[]
+  style: Style
+}
+
+interface StyleGroup {
+  topPoints: Float32Array
+  sidePoints: Float32Array
+  botPoints: Float32Array
+  lightSidePoints: Float32Array
+  topLength: number
+  sideLength: number
+  botLength: number
+  lightSideLength: number
+  style: Style
+}
+
+export default class GameMap {
+  readonly group = new THREE.Group()
+  readonly elements: Collidable[] = []
+  readonly entities: Diamond[] = []
+  readonly mapBackground: Color | null
+
+  private readonly selfDrawn: Array<Arrow | Water> = []
+  private readonly styleGroups: StyleGroup[] = []
+
+  constructor(data: MapData) {
+    let mapBackground: Color | null = null
+    const builders: StyleGroupBuilder[] = []
+
+    const addBlock = (block: Flat | Slide, builder: StyleGroupBuilder): void => {
+      builder.topPoints.push(...block.top)
+      builder.sidePoints.push(...block.sides[1])
+      builder.sidePoints.push(...block.sides[0])
+      builder.lightSidePoints.push(...block.sides[2])
+      builder.lightSidePoints.push(...block.sides[3])
+      builder.botPoints.push(...block.bottom)
+      this.elements.push(block)
+    }
+
+    for (const groupData of data) {
+      if ('extra' in groupData) {
+        mapBackground = new Color(...groupData.mapBackround)
+        continue
+      }
+
+      const builder: StyleGroupBuilder = {
+        botPoints: [],
+        topPoints: [],
+        sidePoints: [],
+        lightSidePoints: [],
+        style: new Style(groupData.style)
+      }
+      builders.push(builder)
+
+      for (const element of groupData.elements) {
+        const [rawType, ...args] = element as unknown as [string, ...unknown[]]
+
+        switch (rawType.toLowerCase()) {
+          case 'flat': {
+            const block = new Flat(args[0] as Vec3Tuple, args[1] as number)
+            addBlock(block, builder)
+            break
+          }
+          case 'slide': {
+            const block = new Slide(
+              args[0] as Vec3Tuple,
+              args[1] as number,
+              args[2] as readonly [number, number, number, number]
+            )
+            addBlock(block, builder)
+            break
+          }
+          case 'arrow': {
+            const block = new Arrow(args[0] as Vec3Tuple, args[1] as number, builder.style)
+            this.selfDrawn.push(block)
+            break
+          }
+          case 'diamond': {
+            const block = new Diamond(args[0] as Vec3Tuple)
+            this.entities.push(block)
+            break
+          }
+          case 'water': {
+            const block = new Water(args[0] as Vec3Tuple, args[1] as number, args[2] as number, builder.style)
+            this.selfDrawn.push(block)
+            break
+          }
+        }
+      }
+    }
+
+    this.mapBackground = mapBackground
+
+    for (const builder of builders) {
+      const topPoints = new Float32Array(builder.topPoints)
+      const sidePoints = new Float32Array(builder.sidePoints)
+      const botPoints = new Float32Array(builder.botPoints)
+      const lightSidePoints = new Float32Array(builder.lightSidePoints)
+      this.styleGroups.push({
+        topPoints,
+        sidePoints,
+        botPoints,
+        lightSidePoints,
+        topLength: topPoints.length / 3,
+        sideLength: sidePoints.length / 3,
+        botLength: botPoints.length / 3,
+        lightSideLength: lightSidePoints.length / 3,
+        style: builder.style
+      })
+    }
+
+    this.buildRenderables()
+  }
+
+  private buildRenderables(): void {
+    let order = 0
+    const nextOrder = (): number => order++
+
+    for (const group of this.styleGroups) {
+      if (group.topLength === 0) continue
+
+      const topGeometry = createGeometry(group.topPoints)
+      this.group.add(
+        createMesh(topGeometry, createMeshMaterial(group.style.top.fill), nextOrder()),
+        createLineSegments(topGeometry, createLineMaterial(group.style.top.stroke), nextOrder())
+      )
+
+      if (group.sideLength > 0) {
+        const sideGeometry = createGeometry(group.sidePoints)
+        this.group.add(
+          createMesh(sideGeometry, createMeshMaterial(group.style.sides.fill), nextOrder()),
+          createLineSegments(sideGeometry, createLineMaterial(group.style.sides.stroke), nextOrder())
+        )
+      }
+
+      if (group.lightSideLength > 0) {
+        const lightGeometry = createGeometry(group.lightSidePoints)
+        this.group.add(
+          createMesh(lightGeometry, createMeshMaterial(group.style.sides.fillLight), nextOrder()),
+          createLineSegments(lightGeometry, createLineMaterial(group.style.sides.stroke), nextOrder())
+        )
+      }
+
+      if (group.botLength > 0) {
+        const bottomGeometry = createGeometry(group.botPoints)
+        this.group.add(
+          createLineSegments(bottomGeometry, createLineMaterial(group.style.sides.stroke), nextOrder())
+        )
+      }
+    }
+
+    for (const object of this.selfDrawn) {
+      this.group.add(object.createRenderable(nextOrder))
+    }
+
+    for (const entity of this.entities) {
+      this.group.add(entity.createRenderable(nextOrder))
+    }
+  }
+
+  update(game: GameContext, dt: number): void {
+    for (const entity of this.entities) {
+      entity.update(game, dt)
+    }
+  }
+
+  draw(): void {
+    for (const entity of this.entities) {
+      entity.draw()
+    }
+  }
+}

@@ -21,9 +21,22 @@ export default class Plane {
     this.p = A instanceof Vec3 ? A : new Vec3(A[0], A[1], A[2])
   }
 
+  /** Returns the plane's z height at the given x/y position. */
+  heightAt(x: number, y: number): number {
+    if (Math.abs(this.norm[2]) < 1e-6) return this.p[2]
+    return this.p[2] - (
+      this.norm[0] * (x - this.p[0]) + this.norm[1] * (y - this.p[1])
+    ) / this.norm[2]
+  }
+
+  signedDistanceToSphere(sphere: Sphere): number {
+    return this.norm[0] * (sphere.p[0] - this.p[0]) +
+      this.norm[1] * (sphere.p[1] - this.p[1]) +
+      this.norm[2] * (sphere.p[2] - this.p[2]) - sphere.r
+  }
+
   intersect(sphere: Sphere): [number, number] {
-    const v = Vec3.sub(sphere.p, this.p)
-    const distance = this.norm.dot(v) - sphere.r
+    const distance = this.signedDistanceToSphere(sphere)
     return [Math.abs(distance), Math.sign(distance)]
   }
 }

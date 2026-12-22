@@ -89,7 +89,7 @@ export default class Diamond {
       const geometry = createGeometry(this.sides[i])
       const material = createMeshMaterial(this.facetColor(i, 0))
       const mesh = createMesh(geometry, material, nextOrder())
-      const outline = createLineLoop(geometry, blackLineMaterial, nextOrder())
+      const outline = createLineLoop(this.sides[i], blackLineMaterial, nextOrder())
       group.add(mesh, outline)
       this.sideMaterials.push(material)
     }

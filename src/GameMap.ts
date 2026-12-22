@@ -7,11 +7,13 @@ import Diamond from './entities/Diamond'
 import Color from './Color'
 import Water from './objects/Water'
 import {
+  addHeightShading,
   createGeometry,
   createLineMaterial,
   createLineSegments,
   createMesh,
-  createMeshMaterial
+  createMeshMaterial,
+  segmentPositionsFromPairs
 } from './rendering'
 import type { Collidable, GameContext, MapData, Vec3Tuple } from './types'
 
@@ -43,6 +45,7 @@ export default class GameMap {
 
   private readonly selfDrawn: Array<Arrow | Water> = []
   private readonly styleGroups: StyleGroup[] = []
+  private readonly blockGrid = new Map<string, Collidable[]>()
 
   constructor(data: MapData) {
     let mapBackground: Color | null = null
@@ -130,7 +133,35 @@ export default class GameMap {
       })
     }
 
+    this.buildBlockGrid()
     this.buildRenderables()
+  }
+
+  private buildBlockGrid(): void {
+    for (const block of this.elements) {
+      const cellKey = `${Math.round(block.position[0])},${Math.round(block.position[1])}`
+      const cell = this.blockGrid.get(cellKey)
+      if (cell) cell.push(block)
+      else this.blockGrid.set(cellKey, [block])
+    }
+  }
+
+  /** Returns collidable blocks in the 3x3 cells around a world position. */
+  getNearbyElements(x: number, y: number): Collidable[] {
+    const centerX = Math.round(x)
+    const centerY = Math.round(y)
+    const result: Collidable[] = []
+
+    for (let ix = centerX - 1; ix <= centerX + 1; ix++) {
+      for (let iy = centerY - 1; iy <= centerY + 1; iy++) {
+        const cell = this.blockGrid.get(`${ix},${iy}`)
+        if (cell) {
+          for (const block of cell) result.push(block)
+        }
+      }
+    }
+
+    return result
   }
 
   private buildRenderables(): void {
@@ -141,31 +172,49 @@ export default class GameMap {
       if (group.topLength === 0) continue
 
       const topGeometry = createGeometry(group.topPoints)
+      addHeightShading(topGeometry)
       this.group.add(
-        createMesh(topGeometry, createMeshMaterial(group.style.top.fill), nextOrder()),
-        createLineSegments(topGeometry, createLineMaterial(group.style.top.stroke), nextOrder())
+        createMesh(topGeometry, createMeshMaterial(group.style.top.fill, true), nextOrder()),
+        createLineSegments(
+          segmentPositionsFromPairs(group.topPoints),
+          createLineMaterial(group.style.top.stroke),
+          nextOrder()
+        )
       )
 
       if (group.sideLength > 0) {
         const sideGeometry = createGeometry(group.sidePoints)
+        addHeightShading(sideGeometry)
         this.group.add(
-          createMesh(sideGeometry, createMeshMaterial(group.style.sides.fill), nextOrder()),
-          createLineSegments(sideGeometry, createLineMaterial(group.style.sides.stroke), nextOrder())
+          createMesh(sideGeometry, createMeshMaterial(group.style.sides.fill, true), nextOrder()),
+          createLineSegments(
+            segmentPositionsFromPairs(group.sidePoints),
+            createLineMaterial(group.style.sides.stroke),
+            nextOrder()
+          )
         )
       }
 
       if (group.lightSideLength > 0) {
         const lightGeometry = createGeometry(group.lightSidePoints)
+        addHeightShading(lightGeometry)
         this.group.add(
-          createMesh(lightGeometry, createMeshMaterial(group.style.sides.fillLight), nextOrder()),
-          createLineSegments(lightGeometry, createLineMaterial(group.style.sides.stroke), nextOrder())
+          createMesh(lightGeometry, createMeshMaterial(group.style.sides.fillLight, true), nextOrder()),
+          createLineSegments(
+            segmentPositionsFromPairs(group.lightSidePoints),
+            createLineMaterial(group.style.sides.stroke),
+            nextOrder()
+          )
         )
       }
 
       if (group.botLength > 0) {
-        const bottomGeometry = createGeometry(group.botPoints)
         this.group.add(
-          createLineSegments(bottomGeometry, createLineMaterial(group.style.sides.stroke), nextOrder())
+          createLineSegments(
+            segmentPositionsFromPairs(group.botPoints),
+            createLineMaterial(group.style.sides.stroke),
+            nextOrder()
+          )
         )
       }
     }
@@ -186,6 +235,9 @@ export default class GameMap {
   }
 
   draw(time: number): void {
+    for (const object of this.selfDrawn) {
+      object.draw(time)
+    }
     for (const entity of this.entities) {
       entity.draw(time)
     }

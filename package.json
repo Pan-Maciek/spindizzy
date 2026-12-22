@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "generate:maps": "node scripts/generate-maps.mjs"
   },
   "dependencies": {
     "three": "^0.188.0"

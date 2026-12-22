@@ -185,9 +185,9 @@ export default class GameMap {
     }
   }
 
-  draw(): void {
+  draw(time: number): void {
     for (const entity of this.entities) {
-      entity.draw()
+      entity.draw(time)
     }
   }
 }

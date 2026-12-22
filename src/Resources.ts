@@ -1,4 +1,5 @@
 import GameMap from './GameMap'
+import { MAP_AXIS_CODES } from './mapId'
 import type { MapData } from './types'
 
 const resourcePromises: Promise<void>[] = []
@@ -24,20 +25,11 @@ const loadSound = (name: string, path: string): void => {
   resources.sounds[name] = new Audio(resolveResource(path))
 }
 
-const loadMaps = (...ids: string[]): void => {
-  for (const id of ids) resourcePromises.push(loadMap(id))
+for (const nCode of MAP_AXIS_CODES) {
+  for (const eCode of MAP_AXIS_CODES) {
+    resourcePromises.push(loadMap(`${nCode}${eCode}`))
+  }
 }
-
-loadMaps(
-  '0000', '0001', '0002', '0003',
-  '0010', '0020',
-  '0100', '0102', '0103',
-  '0200', '0201',
-  '0300', '0301', '0302', '0303',
-  '1000', '1002', '1003',
-  '2000', '2001',
-  '3000', '3001'
-)
 resourcePromises.push(loadMap('testmap', 'resources/maps/testmap.json'))
 
 loadSound('diamond', 'resources/sound/diamond.mp3')

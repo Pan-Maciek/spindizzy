@@ -36,6 +36,25 @@ export default class Color extends Float32Array {
     return new Color(Math.random() * r, Math.random() * g, Math.random() * b, true)
   }
 
+  /** Creates a color from hue (0..1), saturation (0..1) and value (0..1). */
+  static fromHSV(h: number, s: number, v: number): Color {
+    const hue = ((h % 1) + 1) % 1
+    const i = Math.floor(hue * 6)
+    const f = hue * 6 - i
+    const p = v * (1 - s)
+    const q = v * (1 - f * s)
+    const t = v * (1 - (1 - f) * s)
+
+    switch (i % 6) {
+      case 0: return new Color(v, t, p, true)
+      case 1: return new Color(q, v, p, true)
+      case 2: return new Color(p, v, t, true)
+      case 3: return new Color(p, q, v, true)
+      case 4: return new Color(t, p, v, true)
+      default: return new Color(v, p, q, true)
+    }
+  }
+
   /** Multiplies each component of color by passed value(s). */
   mul(r: number, g = r, b = r): this {
     this[0] *= r

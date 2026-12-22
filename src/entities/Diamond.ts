@@ -22,11 +22,13 @@ export default class Diamond {
   readonly sides: Float32Array[]
   collected = false
 
+  private readonly hueOffset: number
   private group: THREE.Group | null = null
   private readonly sideMaterials: THREE.MeshBasicMaterial[] = []
 
   constructor(position: Vec3Tuple) {
     this.sphere = new Sphere(new Vec3(-position[1], -position[0], -position[2]), 0.8)
+    this.hueOffset = (Math.abs(position[0] * 37 + position[1] * 23 + position[2] * 11) % 97) / 97
 
     this.sides = [
       shape([
@@ -72,14 +74,20 @@ export default class Diamond {
     ]
   }
 
+  private facetColor(index: number, time: number): Color {
+    const hue = this.hueOffset + index / this.sides.length + time * 0.07
+    const brightness = 0.82 + 0.18 * Math.sin(time * 2.5 + index * 0.9)
+    return Color.fromHSV(hue, 0.78, brightness)
+  }
+
   createRenderable(nextOrder: () => number): THREE.Group {
     const group = new THREE.Group()
     const blackLineMaterial = createLineMaterial(BLACK)
     this.group = group
 
-    for (const side of this.sides) {
-      const geometry = createGeometry(side)
-      const material = createMeshMaterial(Color.random())
+    for (let i = 0; i < this.sides.length; i++) {
+      const geometry = createGeometry(this.sides[i])
+      const material = createMeshMaterial(this.facetColor(i, 0))
       const mesh = createMesh(geometry, material, nextOrder())
       const outline = createLineLoop(geometry, blackLineMaterial, nextOrder())
       group.add(mesh, outline)
@@ -90,7 +98,7 @@ export default class Diamond {
     return group
   }
 
-  draw(): void {
+  draw(time: number): void {
     if (!this.group) return
 
     if (this.collected) {
@@ -101,9 +109,9 @@ export default class Diamond {
     this.group.visible = true
     this.group.position.set(this.sphere.p[0] * s, this.sphere.p[1] * s, this.sphere.p[2])
 
-    for (const material of this.sideMaterials) {
-      const color = Color.random()
-      material.color.setRGB(color[0], color[1], color[2], THREE.LinearSRGBColorSpace)
+    for (let i = 0; i < this.sideMaterials.length; i++) {
+      const color = this.facetColor(i, time)
+      this.sideMaterials[i].color.setRGB(color[0], color[1], color[2], THREE.LinearSRGBColorSpace)
     }
   }
 
@@ -114,7 +122,8 @@ export default class Diamond {
       Math.abs(game.player.sphere.p[2] - this.sphere.p[2]) > 0.1
     ) {
       this.collected = true
-      Resources.sounds.diamond?.play()
+      const sound = Resources.sounds.diamond
+      if (sound) void sound.play().catch(() => {})
     }
   }
 }

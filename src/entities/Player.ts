@@ -4,7 +4,7 @@ import Vec3 from '../math/Vec3'
 import Style from '../Style'
 import Sphere from '../physics/colliders/Sphere'
 import Settings from '../Settings'
-import { approach, side } from '../math/Util'
+import { approach } from '../math/Util'
 import { Gravity } from '../physics/const'
 import {
   createGeometry,
@@ -23,10 +23,10 @@ export default class Player {
   readonly sphere: Sphere
   velocity: Vec3
   readonly style: Style
-  readonly targetVelocity: Vec3
   readonly move: Vec3
   t = 0
 
+  private grounded = false
   private lastBlock: Collidable | null = null
   private lastMapN = 0
   private lastMapE = 0
@@ -50,9 +50,20 @@ export default class Player {
         stroke: [0, 0, 0]
       }
     })
-    this.targetVelocity = new Vec3(0, 0, 0)
     this.move = new Vec3(0, 0, 0)
     this.createShapes()
+  }
+
+  /** Sets movement input in world x/y axes, clamped to unit length. */
+  setInput(x: number, y: number): void {
+    const length = Math.hypot(x, y)
+    if (length > 1) {
+      this.move[0] = x / length
+      this.move[1] = y / length
+    } else {
+      this.move[0] = x
+      this.move[1] = y
+    }
   }
 
   createShapes(): void {
@@ -75,12 +86,14 @@ export default class Player {
       const end: Vec3Tuple = [Math.cos(t) * 0.4, Math.sin(t) * 0.4, -1.1]
       this.sides.push(shape([start, [0.5, 0.5, -0.9], end]))
     }
+  }
 
+  private updateSpin(dt: number): void {
     const direction = (Math.sign(this.velocity[0]) || 1) * ((-Math.sign(this.velocity[1])) || 1)
-    const speed = Math.floor(this.velocity.length * 100) / 75
+    const speed = this.velocity.length * Settings.spinSpeed
 
-    if (speed > 0.02) {
-      this.t -= speed * direction
+    if (speed > 0.05) {
+      this.t -= speed * direction * dt
     }
   }
 
@@ -124,10 +137,82 @@ export default class Player {
     this.group.position.set(this.sphere.p[0] * s, this.sphere.p[1] * s, this.sphere.p[2])
   }
 
+  private resolveSideCollision(block: Collidable, prevX: number, prevY: number): void {
+    const p = this.sphere.p
+    const minX = block.position[0] - 0.5
+    const maxX = block.position[0] + 0.5
+    const minY = block.position[1] - 0.5
+    const maxY = block.position[1] + 0.5
+
+    let collided = false
+
+    if (prevX <= minX) {
+      p[0] = minX
+      if (this.velocity[0] > 0) this.velocity[0] = 0
+      collided = true
+    } else if (prevX >= maxX) {
+      p[0] = maxX
+      if (this.velocity[0] < 0) this.velocity[0] = 0
+      collided = true
+    }
+
+    if (prevY <= minY) {
+      p[1] = minY
+      if (this.velocity[1] > 0) this.velocity[1] = 0
+      collided = true
+    } else if (prevY >= maxY) {
+      p[1] = maxY
+      if (this.velocity[1] < 0) this.velocity[1] = 0
+      collided = true
+    }
+
+    if (collided) return
+
+    // Already inside the cell (for example after sliding from a seam): use nearest edge.
+    const left = p[0] - minX
+    const right = maxX - p[0]
+    const top = p[1] - minY
+    const bottom = maxY - p[1]
+    const nearest = Math.min(left, right, top, bottom)
+
+    if (nearest === left) {
+      p[0] = minX
+      if (this.velocity[0] > 0) this.velocity[0] = 0
+    } else if (nearest === right) {
+      p[0] = maxX
+      if (this.velocity[0] < 0) this.velocity[0] = 0
+    } else if (nearest === top) {
+      p[1] = minY
+      if (this.velocity[1] > 0) this.velocity[1] = 0
+    } else {
+      p[1] = maxY
+      if (this.velocity[1] < 0) this.velocity[1] = 0
+    }
+  }
+
   update(map: GameMap | null, dt: number, game: GameContext): void {
-    this.sphere.p.add(this.velocity)
-    const temp: [number, number, number] = [0, 0, 0]
     const elements = map?.elements ?? []
+
+    const targetX = this.move[0] * Settings.moveSpeed
+    const targetY = this.move[1] * Settings.moveSpeed
+    const acceleration = (this.grounded ? Settings.groundAcceleration : Settings.airAcceleration) * dt
+    const friction = (this.grounded ? Settings.groundFriction : Settings.airFriction) * dt
+
+    this.velocity[0] = approach(targetX, this.velocity[0], targetX === 0 ? friction : acceleration)
+    this.velocity[1] = approach(targetY, this.velocity[1], targetY === 0 ? friction : acceleration)
+    this.velocity[2] = Math.min(
+      this.velocity[2] + Gravity[2] * Settings.gravity * dt,
+      Settings.maxFallSpeed
+    )
+
+    const prevX = this.sphere.p[0]
+    const prevY = this.sphere.p[1]
+
+    this.sphere.p[0] += this.velocity[0] * dt
+    this.sphere.p[1] += this.velocity[1] * dt
+    this.sphere.p[2] += this.velocity[2] * dt
+
+    let grounded = false
 
     for (let i = 0; i < elements.length; i++) {
       const block = elements[i]
@@ -137,15 +222,20 @@ export default class Player {
       if (dx > 0.5) continue
       if (dy > 0.5) continue
 
-      const topData = block.topPlane.intersect(this.sphere)
+      const [distance, direction] = block.topPlane.intersect(this.sphere)
 
-      if (topData[1] > 0 && topData[0] < this.sphere.r) {
-        const v = Vec3.scale(block.topPlane.norm, -topData[0])
+      if (direction > 0 && distance < this.sphere.r) {
+        const correction = Vec3.scale(block.topPlane.norm, -distance)
+        this.sphere.p.add(correction)
 
-        this.sphere.p.add(v)
-        temp[0] -= block.topPlane.norm[0]
-        temp[1] -= block.topPlane.norm[1]
-        temp[2] -= block.topPlane.norm[2]
+        const normalVelocity = this.velocity.dot(block.topPlane.norm)
+        if (normalVelocity > 0) {
+          this.velocity[0] -= block.topPlane.norm[0] * normalVelocity
+          this.velocity[1] -= block.topPlane.norm[1] * normalVelocity
+          this.velocity[2] -= block.topPlane.norm[2] * normalVelocity
+        }
+
+        if (block.topPlane.norm[2] > 0) grounded = true
         this.lastBlock = block
         this.lastMapN = game.mapN
         this.lastMapE = game.mapE
@@ -153,11 +243,11 @@ export default class Player {
 
       if (block.position[2] <= this.sphere.p[2] &&
           block.position[2] + block.height > this.sphere.p[2] + this.sphere.r) {
-        const vel = Vec3.reflect(this.velocity, side(block.position, this.sphere.p), 0.9)
-        this.sphere.p.sub(this.velocity)
-        this.velocity = vel
+        this.resolveSideCollision(block, prevX, prevY)
       }
     }
+
+    this.grounded = grounded
 
     // changing maps
     if (this.sphere.p[0] < -4.5) {
@@ -179,21 +269,11 @@ export default class Player {
       game.setMap(game.mapN, game.mapE)
     }
 
-    this.velocity[0] =
-      approach(this.targetVelocity[0] + this.move[0] + Gravity[0] + temp[0], this.velocity[0], dt / 5)
-    this.velocity[1] =
-      approach(this.targetVelocity[1] + this.move[1] + Gravity[1] + temp[1], this.velocity[1], dt / 5)
-    this.velocity[2] =
-      approach(this.targetVelocity[2] + this.move[2] + Gravity[2] + temp[2], this.velocity[2], dt / 3)
-
     if (this.sphere.p[2] > 2.5) {
       this.velocity[0] = 0
       this.velocity[1] = 0
       this.velocity[2] = 0
-
-      this.move[0] = 0
-      this.move[1] = 0
-      this.move[2] = 0
+      this.grounded = false
 
       if (this.lastBlock) {
         this.sphere.p[0] = this.lastBlock.position[0]
@@ -202,5 +282,7 @@ export default class Player {
         game.setMap(this.lastMapN, this.lastMapE)
       }
     }
+
+    this.updateSpin(dt)
   }
 }

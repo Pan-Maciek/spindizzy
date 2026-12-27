@@ -56,6 +56,4 @@ export default class Arrow {
     mesh.position.set(this.position[0], this.position[1], this.position[2])
     return mesh
   }
-
-  draw(_time: number): void {}
 }

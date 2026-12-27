@@ -18,6 +18,7 @@ export default {
   airDrag: 0.12, // exponential decay rate while airborne
   gravity: 26,
   maxFallSpeed: 16,
+  maxSpeed: 12, // horizontal
   wallRadius: 0.32,
   wallRestitution: 0.2,
   spinSpeed: 2.4,

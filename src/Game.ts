@@ -3,7 +3,7 @@ import { degToRad } from './math/Util'
 import Player from './entities/Player'
 import Settings from './Settings'
 import Resources, { waitForResources } from './Resources'
-import { toThreeColor, setLineResolution } from './rendering'
+import { toThreeColor } from './rendering'
 import { decodeAxis, encodeMapId } from './mapId'
 import type GameMap from './GameMap'
 import type { GameContext } from './types'
@@ -69,7 +69,6 @@ export default function createGame(container: HTMLElement): void {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
     renderer.setSize(width, height, false)
     updateProjection(width, height)
-    setLineResolution(width, height)
   }
 
   resize()

@@ -5,15 +5,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import type Color from './Color'
 import Settings from './Settings'
 
-const lineMaterials: LineMaterial[] = []
-const currentResolution = new THREE.Vector2(1, 1)
-
-export const setLineResolution = (width: number, height: number): void => {
-  currentResolution.set(width, height)
-  for (const material of lineMaterials) {
-    material.resolution.copy(currentResolution)
-  }
-}
+const lineMaterials = new Map<string, LineMaterial>()
 
 export const toThreeColor = (color: Color): THREE.Color =>
   new THREE.Color().setRGB(color[0], color[1], color[2], THREE.LinearSRGBColorSpace)
@@ -28,14 +20,19 @@ export const createMeshMaterial = (
     vertexColors
   })
 
+/** Line materials are never mutated, so one per colour is shared. */
 export const createLineMaterial = (color: Color): LineMaterial => {
-  const material = new LineMaterial({
-    color: toThreeColor(color),
-    linewidth: Settings.lineWidth,
-    worldUnits: false
-  })
-  material.resolution.copy(currentResolution)
-  lineMaterials.push(material)
+  const key = color.join()
+  let material = lineMaterials.get(key)
+  if (!material) {
+    // LineSegments2 sets the resolution uniform itself before each draw.
+    material = new LineMaterial({
+      color: toThreeColor(color),
+      linewidth: Settings.lineWidth,
+      worldUnits: false
+    })
+    lineMaterials.set(key, material)
+  }
   return material
 }
 

@@ -35,8 +35,4 @@ export default class Plane {
       this.norm[2] * (sphere.p[2] - this.p[2]) - sphere.r
   }
 
-  intersect(sphere: Sphere): [number, number] {
-    const distance = this.signedDistanceToSphere(sphere)
-    return [Math.abs(distance), Math.sign(distance)]
-  }
 }

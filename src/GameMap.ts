@@ -17,7 +17,7 @@ import {
 } from './rendering'
 import type { Collidable, GameContext, MapData, Vec3Tuple } from './types'
 
-interface StyleGroupBuilder {
+interface StyleGroup {
   botPoints: number[]
   topPoints: number[]
   sidePoints: number[]
@@ -25,17 +25,13 @@ interface StyleGroupBuilder {
   style: Style
 }
 
-interface StyleGroup {
-  topPoints: Float32Array
-  sidePoints: Float32Array
-  botPoints: Float32Array
-  lightSidePoints: Float32Array
-  topLength: number
-  sideLength: number
-  botLength: number
-  lightSideLength: number
-  style: Style
+/** An object that renders itself instead of being batched with its style group. */
+interface MapObject {
+  createRenderable(nextOrder: () => number): THREE.Object3D
+  draw?(time: number): void
 }
+
+const cellKey = (x: number, y: number): number => x * 1024 + y
 
 export default class GameMap {
   readonly group = new THREE.Group()
@@ -43,15 +39,15 @@ export default class GameMap {
   readonly entities: Diamond[] = []
   readonly mapBackground: Color | null
 
-  private readonly selfDrawn: Array<Arrow | Water> = []
-  private readonly styleGroups: StyleGroup[] = []
-  private readonly blockGrid = new Map<string, Collidable[]>()
+  private readonly selfDrawn: MapObject[] = []
+  private readonly blockGrid = new Map<number, Collidable[]>()
+  private readonly nearby: Collidable[] = []
 
   constructor(data: MapData) {
     let mapBackground: Color | null = null
-    const builders: StyleGroupBuilder[] = []
+    const styleGroups: StyleGroup[] = []
 
-    const addBlock = (block: Flat | Slide, builder: StyleGroupBuilder): void => {
+    const addBlock = (block: Flat | Slide, builder: StyleGroup): void => {
       builder.topPoints.push(...block.top)
       builder.sidePoints.push(...block.sides[1])
       builder.sidePoints.push(...block.sides[0])
@@ -67,14 +63,14 @@ export default class GameMap {
         continue
       }
 
-      const builder: StyleGroupBuilder = {
+      const builder: StyleGroup = {
         botPoints: [],
         topPoints: [],
         sidePoints: [],
         lightSidePoints: [],
         style: new Style(groupData.style)
       }
-      builders.push(builder)
+      styleGroups.push(builder)
 
       for (const element of groupData.elements) {
         const [rawType, ...args] = element as unknown as [string, ...unknown[]]
@@ -115,46 +111,32 @@ export default class GameMap {
 
     this.mapBackground = mapBackground
 
-    for (const builder of builders) {
-      const topPoints = new Float32Array(builder.topPoints)
-      const sidePoints = new Float32Array(builder.sidePoints)
-      const botPoints = new Float32Array(builder.botPoints)
-      const lightSidePoints = new Float32Array(builder.lightSidePoints)
-      this.styleGroups.push({
-        topPoints,
-        sidePoints,
-        botPoints,
-        lightSidePoints,
-        topLength: topPoints.length / 3,
-        sideLength: sidePoints.length / 3,
-        botLength: botPoints.length / 3,
-        lightSideLength: lightSidePoints.length / 3,
-        style: builder.style
-      })
-    }
-
     this.buildBlockGrid()
-    this.buildRenderables()
+    this.buildRenderables(styleGroups)
   }
 
   private buildBlockGrid(): void {
     for (const block of this.elements) {
-      const cellKey = `${Math.round(block.position[0])},${Math.round(block.position[1])}`
-      const cell = this.blockGrid.get(cellKey)
+      const key = cellKey(Math.round(block.position[0]), Math.round(block.position[1]))
+      const cell = this.blockGrid.get(key)
       if (cell) cell.push(block)
-      else this.blockGrid.set(cellKey, [block])
+      else this.blockGrid.set(key, [block])
     }
   }
 
-  /** Returns collidable blocks in the 3x3 cells around a world position. */
-  getNearbyElements(x: number, y: number): Collidable[] {
+  /**
+   * Returns collidable blocks in the 3x3 cells around a world position.
+   * The array is reused: it is only valid until the next call.
+   */
+  getNearbyElements(x: number, y: number): readonly Collidable[] {
     const centerX = Math.round(x)
     const centerY = Math.round(y)
-    const result: Collidable[] = []
+    const result = this.nearby
+    result.length = 0
 
     for (let ix = centerX - 1; ix <= centerX + 1; ix++) {
       for (let iy = centerY - 1; iy <= centerY + 1; iy++) {
-        const cell = this.blockGrid.get(`${ix},${iy}`)
+        const cell = this.blockGrid.get(cellKey(ix, iy))
         if (cell) {
           for (const block of cell) result.push(block)
         }
@@ -164,59 +146,34 @@ export default class GameMap {
     return result
   }
 
-  private buildRenderables(): void {
+  private buildRenderables(styleGroups: readonly StyleGroup[]): void {
     let order = 0
     const nextOrder = (): number => order++
 
-    for (const group of this.styleGroups) {
-      if (group.topLength === 0) continue
+    const addOutline = (points: Float32Array, stroke: Color): void => {
+      this.group.add(createLineSegments(
+        segmentPositionsFromPairs(points),
+        createLineMaterial(stroke),
+        nextOrder()
+      ))
+    }
 
-      const topGeometry = createGeometry(group.topPoints)
-      addHeightShading(topGeometry)
-      this.group.add(
-        createMesh(topGeometry, createMeshMaterial(group.style.top.fill, true), nextOrder()),
-        createLineSegments(
-          segmentPositionsFromPairs(group.topPoints),
-          createLineMaterial(group.style.top.stroke),
-          nextOrder()
-        )
-      )
+    const addFaces = (vertices: number[], fill: Color, stroke: Color): void => {
+      if (vertices.length === 0) return
+      const points = new Float32Array(vertices)
+      const geometry = createGeometry(points)
+      addHeightShading(geometry)
+      this.group.add(createMesh(geometry, createMeshMaterial(fill, true), nextOrder()))
+      addOutline(points, stroke)
+    }
 
-      if (group.sideLength > 0) {
-        const sideGeometry = createGeometry(group.sidePoints)
-        addHeightShading(sideGeometry)
-        this.group.add(
-          createMesh(sideGeometry, createMeshMaterial(group.style.sides.fill, true), nextOrder()),
-          createLineSegments(
-            segmentPositionsFromPairs(group.sidePoints),
-            createLineMaterial(group.style.sides.stroke),
-            nextOrder()
-          )
-        )
-      }
+    for (const { style, topPoints, sidePoints, lightSidePoints, botPoints } of styleGroups) {
+      if (topPoints.length === 0) continue
 
-      if (group.lightSideLength > 0) {
-        const lightGeometry = createGeometry(group.lightSidePoints)
-        addHeightShading(lightGeometry)
-        this.group.add(
-          createMesh(lightGeometry, createMeshMaterial(group.style.sides.fillLight, true), nextOrder()),
-          createLineSegments(
-            segmentPositionsFromPairs(group.lightSidePoints),
-            createLineMaterial(group.style.sides.stroke),
-            nextOrder()
-          )
-        )
-      }
-
-      if (group.botLength > 0) {
-        this.group.add(
-          createLineSegments(
-            segmentPositionsFromPairs(group.botPoints),
-            createLineMaterial(group.style.sides.stroke),
-            nextOrder()
-          )
-        )
-      }
+      addFaces(topPoints, style.top.fill, style.top.stroke)
+      addFaces(sidePoints, style.sides.fill, style.sides.stroke)
+      addFaces(lightSidePoints, style.sides.fillLight, style.sides.stroke)
+      if (botPoints.length > 0) addOutline(new Float32Array(botPoints), style.sides.stroke)
     }
 
     for (const object of this.selfDrawn) {
@@ -236,7 +193,7 @@ export default class GameMap {
 
   draw(time: number): void {
     for (const object of this.selfDrawn) {
-      object.draw(time)
+      object.draw?.(time)
     }
     for (const entity of this.entities) {
       entity.draw(time)

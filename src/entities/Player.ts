@@ -21,6 +21,7 @@ import type { Collidable, GameContext, Vec3Tuple } from '../types'
 const s = 1 + Settings.blocksSpacing
 const WALL_STEP_TOLERANCE = 0.36
 const INSIDE_WALL_TOLERANCE = 0.25
+const HALF_CELL = 0.5
 
 export default class Player {
   readonly sphere: Sphere
@@ -34,13 +35,11 @@ export default class Player {
   private lastMapN = 0
   private lastMapE = 0
 
-  private top!: Float32Array
-  private sides!: Float32Array[]
+  /** Top face followed by the four sides. */
+  private shapes!: Float32Array[]
   private group!: THREE.Group
-  private topGeometry!: THREE.BufferGeometry
-  private sideGeometries: THREE.BufferGeometry[] = []
-  private topOutline!: LineSegments2
-  private sideOutlines: LineSegments2[] = []
+  private faces: { geometry: THREE.BufferGeometry; outline: LineSegments2 }[] = []
+  private drawnT = 0
 
   constructor(position: Vec3Tuple) {
     this.sphere = new Sphere(new Vec3(-position[1], -position[0], -position[2]), 0.5)
@@ -80,17 +79,11 @@ export default class Player {
       t += Math.PI / 2
     }
 
-    this.top = shape(corners)
-
-    this.sides = []
-    t = this.t
-
+    this.shapes = [shape(corners)]
     for (let i = 0; i < 4; i++) {
-      const start: Vec3Tuple = [Math.cos(t) * 0.4, Math.sin(t) * 0.4, -1.1]
-      t += Math.PI / 2
-      const end: Vec3Tuple = [Math.cos(t) * 0.4, Math.sin(t) * 0.4, -1.1]
-      this.sides.push(shape([start, [0.5, 0.5, -0.9], end]))
+      this.shapes.push(shape([corners[i], [0.5, 0.5, -0.9], corners[(i + 1) % 4]]))
     }
+    this.drawnT = this.t
   }
 
   private updateSpin(dt: number): void {
@@ -107,36 +100,26 @@ export default class Player {
     this.group = group
     this.createShapes()
 
-    this.topGeometry = createGeometry(this.top)
-    const topMesh = createMesh(this.topGeometry, createMeshMaterial(this.style.top.fill), nextOrder())
-    this.topOutline = createLineLoop(this.top, createLineMaterial(this.style.top.stroke), nextOrder())
-    group.add(topMesh, this.topOutline)
-
-    this.sideGeometries = []
-    this.sideOutlines = []
-    for (let i = 0; i < 4; i++) {
-      const geometry = createGeometry(this.sides[i])
-      this.sideGeometries.push(geometry)
-      const outline = createLineLoop(this.sides[i], createLineMaterial(this.style.sides.stroke), nextOrder())
-      this.sideOutlines.push(outline)
-      group.add(
-        createMesh(geometry, createMeshMaterial(this.style.sides.fill), nextOrder()),
-        outline
-      )
-    }
+    this.faces = this.shapes.map((points, i) => {
+      const style = i === 0 ? this.style.top : this.style.sides
+      const geometry = createGeometry(points)
+      const mesh = createMesh(geometry, createMeshMaterial(style.fill), nextOrder())
+      const outline = createLineLoop(points, createLineMaterial(style.stroke), nextOrder())
+      group.add(mesh, outline)
+      return { geometry, outline }
+    })
 
     this.syncRenderTransform()
     return group
   }
 
   draw(): void {
-    this.createShapes()
-
-    updateGeometryPositions(this.topGeometry, this.top)
-    updateLineLoop(this.topOutline, this.top)
-    for (let i = 0; i < 4; i++) {
-      updateGeometryPositions(this.sideGeometries[i], this.sides[i])
-      updateLineLoop(this.sideOutlines[i], this.sides[i])
+    if (this.t !== this.drawnT) {
+      this.createShapes()
+      this.faces.forEach(({ geometry, outline }, i) => {
+        updateGeometryPositions(geometry, this.shapes[i])
+        updateLineLoop(outline, this.shapes[i])
+      })
     }
 
     this.syncRenderTransform()
@@ -155,17 +138,17 @@ export default class Player {
       const targetSpeed = Settings.moveSpeed * inputLength
       const acceleration = (this.grounded ? Settings.groundAcceleration : Settings.airAcceleration) * dt
 
-      const forward = this.velocity[0] * dirX + this.velocity[1] * dirY
+      let forward = this.velocity[0] * dirX + this.velocity[1] * dirY
       if (forward < targetSpeed) {
         const add = Math.min(acceleration, targetSpeed - forward)
         this.velocity[0] += dirX * add
         this.velocity[1] += dirY * add
+        forward += add
       }
 
       // Redirect sideways momentum without killing forward speed.
-      const forwardAfter = this.velocity[0] * dirX + this.velocity[1] * dirY
-      const lateralX = this.velocity[0] - dirX * forwardAfter
-      const lateralY = this.velocity[1] - dirY * forwardAfter
+      const lateralX = this.velocity[0] - dirX * forward
+      const lateralY = this.velocity[1] - dirY * forward
       const lateralSpeed = Math.hypot(lateralX, lateralY)
       if (lateralSpeed > 0) {
         const steer = Math.min(lateralSpeed, acceleration)
@@ -205,32 +188,17 @@ export default class Player {
       push = radius - distance
     } else {
       // Center is inside the cell: push out through the nearest edge.
-      const minX = block.position[0] - 0.5
-      const maxX = block.position[0] + 0.5
-      const minY = block.position[1] - 0.5
-      const maxY = block.position[1] + 0.5
-      const left = p[0] - minX
-      const right = maxX - p[0]
-      const top = p[1] - minY
-      const bottom = maxY - p[1]
-      const nearest = Math.min(left, right, top, bottom)
+      const offsetX = p[0] - block.position[0]
+      const offsetY = p[1] - block.position[1]
 
-      if (nearest === left) {
-        normalX = -1
+      if (Math.abs(offsetX) >= Math.abs(offsetY)) {
+        normalX = offsetX > 0 ? 1 : -1
         normalY = 0
-        push = left + radius
-      } else if (nearest === right) {
-        normalX = 1
-        normalY = 0
-        push = right + radius
-      } else if (nearest === top) {
-        normalX = 0
-        normalY = -1
-        push = top + radius
+        push = HALF_CELL - Math.abs(offsetX) + radius
       } else {
         normalX = 0
-        normalY = 1
-        push = bottom + radius
+        normalY = offsetY > 0 ? 1 : -1
+        push = HALF_CELL - Math.abs(offsetY) + radius
       }
     }
 
@@ -252,11 +220,6 @@ export default class Player {
 
   private resolveTopCollision(block: Collidable): boolean {
     const p = this.sphere.p
-
-    if (Math.abs(block.position[0] - p[0]) > 0.5 ||
-        Math.abs(block.position[1] - p[1]) > 0.5) {
-      return false
-    }
 
     const distance = block.topPlane.signedDistanceToSphere(this.sphere)
     if (distance <= 0 || distance >= this.sphere.r) return false
@@ -284,29 +247,31 @@ export default class Player {
       let resolvedAny = false
 
       for (const block of blocks) {
-        const minX = block.position[0] - 0.5
-        const maxX = block.position[0] + 0.5
-        const minY = block.position[1] - 0.5
-        const maxY = block.position[1] + 0.5
-        const centerInside = this.sphere.p[0] > minX && this.sphere.p[0] < maxX &&
-          this.sphere.p[1] > minY && this.sphere.p[1] < maxY
-        const closestX = Math.max(minX, Math.min(maxX, this.sphere.p[0]))
-        const closestY = Math.max(minY, Math.min(maxY, this.sphere.p[1]))
+        const p = this.sphere.p
+        const minX = block.position[0] - HALF_CELL
+        const maxX = block.position[0] + HALF_CELL
+        const minY = block.position[1] - HALF_CELL
+        const maxY = block.position[1] + HALF_CELL
+        const closestX = Math.max(minX, Math.min(maxX, p[0]))
+        const closestY = Math.max(minY, Math.min(maxY, p[1]))
 
-        const topZ = block.topPlane.heightAt(closestX, closestY)
-        const playerTop = this.sphere.p[2] - this.sphere.r
-        const isWall = (
-          (centerInside
-            ? topZ < playerTop - INSIDE_WALL_TOLERANCE
-            : topZ < playerTop - WALL_STEP_TOLERANCE) &&
+        // Too far to touch either the walls or the top of this block.
+        const deltaX = p[0] - closestX
+        const deltaY = p[1] - closestY
+        if (deltaX * deltaX + deltaY * deltaY >= Settings.wallRadius ** 2) continue
+
+        const centerInside = p[0] > minX && p[0] < maxX && p[1] > minY && p[1] < maxY
+        const tolerance = centerInside ? INSIDE_WALL_TOLERANCE : WALL_STEP_TOLERANCE
+        const playerTop = p[2] - this.sphere.r
+        const isWall = block.topPlane.heightAt(closestX, closestY) < playerTop - tolerance &&
           block.position[2] > playerTop + 0.01
-        )
+        const overCell = deltaX === 0 && deltaY === 0
 
         if (isWall) {
           if (this.resolveWallCollision(block, closestX, closestY)) {
             resolvedAny = true
           }
-        } else if (this.resolveTopCollision(block)) {
+        } else if (overCell && this.resolveTopCollision(block)) {
           grounded = true
           this.lastBlock = block
           this.lastMapN = game.mapN
@@ -333,12 +298,11 @@ export default class Player {
     this.sphere.p[1] += this.velocity[1] * dt
     this.sphere.p[2] += this.velocity[2] * dt
 
-    const grounded = this.resolveCollisions(map, game)
-    this.grounded = grounded
+    this.grounded = this.resolveCollisions(map, game)
 
     const horizontalSpeed = Math.hypot(this.velocity[0], this.velocity[1])
-    if (horizontalSpeed > 12) {
-      const scale = 12 / horizontalSpeed
+    if (horizontalSpeed > Settings.maxSpeed) {
+      const scale = Settings.maxSpeed / horizontalSpeed
       this.velocity[0] *= scale
       this.velocity[1] *= scale
     }

@@ -9,16 +9,6 @@ export const degToRad = (deg: number): number => deg * __PI180__
 /** Convert radians to degrees. */
 export const radToDeg = (rad: number): number => rad * __180PI__
 
-/** Go one step in direction of goal. */
-export const approach = (goal: number, current: number, step: number): number => {
-  const distance = goal - current
-
-  if (distance > step) return current + step
-  if (distance < -step) return current - step
-
-  return goal
-}
-
 const v010 = new Vec3(0, 1, 0)
 const v100 = new Vec3(1, 0, 0)
 

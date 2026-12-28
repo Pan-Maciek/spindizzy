@@ -19,8 +19,9 @@ export default {
   gravity: 26,
   maxFallSpeed: 16,
   maxSpeed: 12, // horizontal
-  wallRadius: 0.32,
-  wallRestitution: 0.2,
+  stepHeight: 0.36, // highest ledge the player rolls over instead of hitting
+  wallRestitution: 1, // share of the impact speed kept when bouncing; 1 loses nothing
+  minBounceSpeed: 0.8, // slower impacts just stop, so the player can rest against a wall
   spinSpeed: 2.4,
   controllerDeadzone: 0.18
 }

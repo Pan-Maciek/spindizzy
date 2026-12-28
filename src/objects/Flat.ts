@@ -1,5 +1,5 @@
 import { shape } from '../shape'
-import Plane from '../physics/colliders/Plane'
+import Prism from '../physics/Prism'
 import Vec3 from '../math/Vec3'
 import Settings from '../Settings'
 import type { Collidable, Vec3Tuple } from '../types'
@@ -12,8 +12,7 @@ export default class Flat implements Collidable {
   readonly sides: Float32Array[]
   readonly top: Float32Array
   readonly bottom: number[]
-  readonly topPlane: Plane
-  readonly sidePlanes: Plane[]
+  readonly prism: Prism
 
   constructor(position: Vec3Tuple, height: number) {
     this.height = height
@@ -60,36 +59,6 @@ export default class Flat implements Collidable {
       (x + 0.5) * s, (y - 0.5) * s, z
     ]
 
-    this.topPlane = new Plane(
-      new Vec3(0, 0, -height + this.position[2]),
-      new Vec3(1, 0, -height + this.position[2]),
-      new Vec3(1, 1, -height + this.position[2])
-    )
-
-    this.sidePlanes = [
-      new Plane( // back left
-        new Vec3(1, 0, -height),
-        new Vec3(1, 0, 0),
-        new Vec3(0, 0, 0)
-      ),
-
-      new Plane( // front left
-        new Vec3(1, 1, -height),
-        new Vec3(1, 1, 0),
-        new Vec3(1, 0, 0)
-      ),
-
-      new Plane( // front right
-        new Vec3(1, 1, -height),
-        new Vec3(1, 1, 0),
-        new Vec3(0, 1, 0)
-      ),
-
-      new Plane( // back right
-        new Vec3(0, 1, -height),
-        new Vec3(0, 1, 0),
-        new Vec3(0, 0, 0)
-      )
-    ]
+    this.prism = new Prism(this.position, [height, height, height, height])
   }
 }

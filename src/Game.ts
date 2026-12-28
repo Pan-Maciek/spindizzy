@@ -5,7 +5,6 @@ import Settings from './Settings'
 import Resources, { waitForResources } from './Resources'
 import { toThreeColor } from './rendering'
 import { decodeAxis, encodeMapId } from './mapId'
-import type GameMap from './GameMap'
 import type { GameContext } from './types'
 
 const PLAYER_RENDER_ORDER = 1_000_000
@@ -83,12 +82,14 @@ export default function createGame(container: HTMLElement): void {
     mapN: 0,
     mapE: 0,
     player,
+    getMap(n: number, e: number) {
+      return Resources.maps[encodeMapId(n, e)] ?? null
+    },
     setMap(n: number, e: number) {
       this.mapN = n
       this.mapE = e
 
-      const mapId = encodeMapId(n, e)
-      const nextMap: GameMap | null = Resources.maps[mapId] ?? null
+      const nextMap = this.getMap(n, e)
       if (this.map && this.map !== nextMap) scene.remove(this.map.group)
       this.map = nextMap
 
@@ -193,7 +194,7 @@ export default function createGame(container: HTMLElement): void {
 
   const update = (dt: number): void => {
     if (state.map) state.map.update(state, dt)
-    state.player.update(state.map, dt, state)
+    state.player.update(dt, state)
   }
 
   const draw = (time: number): void => {
@@ -239,6 +240,7 @@ export default function createGame(container: HTMLElement): void {
       } else {
         state.setMap(0, 0)
       }
+      player.spawn(state)
       requestAnimationFrame(frame)
     })
     .catch(console.error)

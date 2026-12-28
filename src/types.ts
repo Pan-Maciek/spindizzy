@@ -1,7 +1,7 @@
 import type Player from './entities/Player'
 import type GameMap from './GameMap'
 import type Vec3 from './math/Vec3'
-import type Plane from './physics/colliders/Plane'
+import type Prism from './physics/Prism'
 
 export type Vec3Tuple = readonly [number, number, number]
 export type RGB = readonly [number, number, number]
@@ -40,7 +40,7 @@ export type MapData = MapGroup[]
 export interface Collidable {
   readonly position: Vec3
   readonly height: number
-  readonly topPlane: Plane
+  readonly prism: Prism
 }
 
 export interface GameContext {
@@ -48,5 +48,6 @@ export interface GameContext {
   mapN: number
   mapE: number
   player: Player
+  getMap(n: number, e: number): GameMap | null
   setMap(n: number, e: number): void
 }

@@ -15,6 +15,8 @@ import {
   createMeshMaterial,
   segmentPositionsFromPairs
 } from './rendering'
+import type Prism from './physics/Prism'
+import type { CellSource } from './physics/World'
 import type { Collidable, GameContext, MapData, Vec3Tuple } from './types'
 
 interface StyleGroup {
@@ -33,15 +35,14 @@ interface MapObject {
 
 const cellKey = (x: number, y: number): number => x * 1024 + y
 
-export default class GameMap {
+export default class GameMap implements CellSource {
   readonly group = new THREE.Group()
   readonly elements: Collidable[] = []
   readonly entities: Diamond[] = []
   readonly mapBackground: Color | null
 
   private readonly selfDrawn: MapObject[] = []
-  private readonly blockGrid = new Map<number, Collidable[]>()
-  private readonly nearby: Collidable[] = []
+  private readonly prismGrid = new Map<number, Prism[]>()
 
   constructor(data: MapData) {
     let mapBackground: Color | null = null
@@ -111,39 +112,22 @@ export default class GameMap {
 
     this.mapBackground = mapBackground
 
-    this.buildBlockGrid()
+    this.buildPrismGrid()
     this.buildRenderables(styleGroups)
   }
 
-  private buildBlockGrid(): void {
+  private buildPrismGrid(): void {
     for (const block of this.elements) {
       const key = cellKey(Math.round(block.position[0]), Math.round(block.position[1]))
-      const cell = this.blockGrid.get(key)
-      if (cell) cell.push(block)
-      else this.blockGrid.set(key, [block])
+      const cell = this.prismGrid.get(key)
+      if (cell) cell.push(block.prism)
+      else this.prismGrid.set(key, [block.prism])
     }
   }
 
-  /**
-   * Returns collidable blocks in the 3x3 cells around a world position.
-   * The array is reused: it is only valid until the next call.
-   */
-  getNearbyElements(x: number, y: number): readonly Collidable[] {
-    const centerX = Math.round(x)
-    const centerY = Math.round(y)
-    const result = this.nearby
-    result.length = 0
-
-    for (let ix = centerX - 1; ix <= centerX + 1; ix++) {
-      for (let iy = centerY - 1; iy <= centerY + 1; iy++) {
-        const cell = this.blockGrid.get(cellKey(ix, iy))
-        if (cell) {
-          for (const block of cell) result.push(block)
-        }
-      }
-    }
-
-    return result
+  /** Returns the solids in one cell, as used by the physics. */
+  prismsAt(x: number, y: number): readonly Prism[] {
+    return this.prismGrid.get(cellKey(x, y)) ?? []
   }
 
   private buildRenderables(styleGroups: readonly StyleGroup[]): void {

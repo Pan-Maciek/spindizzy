@@ -5,7 +5,9 @@ import Vec3 from '../math/Vec3'
 import Style from '../Style'
 import Sphere from '../physics/colliders/Sphere'
 import Settings from '../Settings'
-import { Gravity } from '../physics/const'
+import Body from '../physics/Body'
+import World from '../physics/World'
+import { CONE_HEIGHT, CONE_RADIUS, MAP_MAX, MAP_MIN, MAP_SIZE } from '../physics/const'
 import {
   createGeometry,
   createLineLoop,
@@ -15,25 +17,21 @@ import {
   updateGeometryPositions,
   updateLineLoop
 } from '../rendering'
-import type GameMap from '../GameMap'
-import type { Collidable, GameContext, Vec3Tuple } from '../types'
+import type { GameContext, Vec3Tuple } from '../types'
 
 const s = 1 + Settings.blocksSpacing
-const WALL_STEP_TOLERANCE = 0.36
-const INSIDE_WALL_TOLERANCE = 0.25
-const HALF_CELL = 0.5
+/** Falling below this height puts the player back on the last touched block. */
+const RESPAWN_HEIGHT = -2
 
 export default class Player {
+  /** Bounds used for pickups and rendering; follows the body. */
   readonly sphere: Sphere
-  velocity: Vec3
+  readonly body = new Body()
   readonly style: Style
   readonly move: Vec3
   t = 0
 
-  private grounded = false
-  private lastBlock: Collidable | null = null
-  private lastMapN = 0
-  private lastMapE = 0
+  private safe = { x: 0, y: 0, foot: 0, mapN: 0, mapE: 0 }
 
   /** Top face followed by the four sides. */
   private shapes!: Float32Array[]
@@ -43,7 +41,9 @@ export default class Player {
 
   constructor(position: Vec3Tuple) {
     this.sphere = new Sphere(new Vec3(-position[1], -position[0], -position[2]), 0.5)
-    this.velocity = new Vec3(0, 0, 0)
+    this.body.x = this.sphere.p[0]
+    this.body.y = this.sphere.p[1]
+    this.body.foot = this.sphere.r - this.sphere.p[2]
     this.style = new Style({
       top: {
         fill: [255, 255, 255],
@@ -56,6 +56,10 @@ export default class Player {
     })
     this.move = new Vec3(0, 0, 0)
     this.createShapes()
+  }
+
+  get velocity(): Vec3 {
+    return this.body.velocity
   }
 
   /** Sets movement input in world x/y axes, clamped to unit length. */
@@ -72,16 +76,19 @@ export default class Player {
 
   createShapes(): void {
     const corners: Vec3Tuple[] = []
+    // The tip touches the ground, drawn at z = -foot (z grows downwards).
+    const tipZ = -this.sphere.r
+    const topZ = tipZ - CONE_HEIGHT
     let t = this.t
 
     for (let i = 0; i < 4; i++) {
-      corners.push([Math.cos(t) * 0.4, Math.sin(t) * 0.4, -1.1])
+      corners.push([Math.cos(t) * CONE_RADIUS, Math.sin(t) * CONE_RADIUS, topZ])
       t += Math.PI / 2
     }
 
     this.shapes = [shape(corners)]
     for (let i = 0; i < 4; i++) {
-      this.shapes.push(shape([corners[i], [0.5, 0.5, -0.9], corners[(i + 1) % 4]]))
+      this.shapes.push(shape([corners[i], [0, 0, tipZ], corners[(i + 1) % 4]]))
     }
     this.drawnT = this.t
   }
@@ -136,7 +143,7 @@ export default class Player {
       const dirX = this.move[0] / inputLength
       const dirY = this.move[1] / inputLength
       const targetSpeed = Settings.moveSpeed * inputLength
-      const acceleration = (this.grounded ? Settings.groundAcceleration : Settings.airAcceleration) * dt
+      const acceleration = (this.body.grounded ? Settings.groundAcceleration : Settings.airAcceleration) * dt
 
       let forward = this.velocity[0] * dirX + this.velocity[1] * dirY
       if (forward < targetSpeed) {
@@ -156,7 +163,7 @@ export default class Player {
         this.velocity[1] -= (lateralY / lateralSpeed) * steer
       }
     } else {
-      const dragRate = this.grounded ? Settings.groundDrag : Settings.airDrag
+      const dragRate = this.body.grounded ? Settings.groundDrag : Settings.airDrag
       const damping = Math.exp(-dragRate * dt)
       this.velocity[0] *= damping
       this.velocity[1] *= damping
@@ -168,179 +175,67 @@ export default class Player {
     }
   }
 
-  private resolveWallCollision(block: Collidable, closestX: number, closestY: number): boolean {
-    const p = this.sphere.p
-    const radius = Settings.wallRadius
-    const deltaX = p[0] - closestX
-    const deltaY = p[1] - closestY
-    const distanceSq = deltaX * deltaX + deltaY * deltaY
-
-    if (distanceSq >= radius * radius) return false
-
-    let normalX: number
-    let normalY: number
-    let push: number
-
-    if (distanceSq > 1e-8) {
-      const distance = Math.sqrt(distanceSq)
-      normalX = deltaX / distance
-      normalY = deltaY / distance
-      push = radius - distance
-    } else {
-      // Center is inside the cell: push out through the nearest edge.
-      const offsetX = p[0] - block.position[0]
-      const offsetY = p[1] - block.position[1]
-
-      if (Math.abs(offsetX) >= Math.abs(offsetY)) {
-        normalX = offsetX > 0 ? 1 : -1
-        normalY = 0
-        push = HALF_CELL - Math.abs(offsetX) + radius
-      } else {
-        normalX = 0
-        normalY = offsetY > 0 ? 1 : -1
-        push = HALF_CELL - Math.abs(offsetY) + radius
-      }
-    }
-
-    const normalVelocity = this.velocity[0] * normalX + this.velocity[1] * normalY
-    // Moving away (for example rolling off a ledge) should not cause a side pop.
-    if (normalVelocity > 0.01) return false
-
-    p[0] += normalX * push
-    p[1] += normalY * push
-
-    if (normalVelocity < 0) {
-      const impulse = -(1 + Settings.wallRestitution) * normalVelocity
-      this.velocity[0] += normalX * impulse
-      this.velocity[1] += normalY * impulse
-    }
-
-    return true
+  /** Puts the player at its current position, on top of anything already there. */
+  spawn(game: GameContext): void {
+    this.body.place(this.worldFor(game), this.body.x, this.body.y, this.body.foot)
+    this.syncSphere()
   }
 
-  private resolveTopCollision(block: Collidable): boolean {
-    const p = this.sphere.p
-
-    const distance = block.topPlane.signedDistanceToSphere(this.sphere)
-    if (distance <= 0 || distance >= this.sphere.r) return false
-
-    const norm = block.topPlane.norm
-    p[0] -= norm[0] * distance
-    p[1] -= norm[1] * distance
-    p[2] -= norm[2] * distance
-
-    const normalVelocity = this.velocity.dot(norm)
-    if (normalVelocity > 0) {
-      this.velocity[0] -= norm[0] * normalVelocity
-      this.velocity[1] -= norm[1] * normalVelocity
-      this.velocity[2] -= norm[2] * normalVelocity
-    }
-
-    return true
+  private worldFor(game: GameContext): World {
+    return new World(game.mapN, game.mapE, (n, e) => game.getMap(n, e))
   }
 
-  private resolveCollisions(map: GameMap | null, game: GameContext): boolean {
-    let grounded = false
-
-    for (let iteration = 0; iteration < 3; iteration++) {
-      const blocks = map ? map.getNearbyElements(this.sphere.p[0], this.sphere.p[1]) : []
-      let resolvedAny = false
-
-      for (const block of blocks) {
-        const p = this.sphere.p
-        const minX = block.position[0] - HALF_CELL
-        const maxX = block.position[0] + HALF_CELL
-        const minY = block.position[1] - HALF_CELL
-        const maxY = block.position[1] + HALF_CELL
-        const closestX = Math.max(minX, Math.min(maxX, p[0]))
-        const closestY = Math.max(minY, Math.min(maxY, p[1]))
-
-        // Too far to touch either the walls or the top of this block.
-        const deltaX = p[0] - closestX
-        const deltaY = p[1] - closestY
-        if (deltaX * deltaX + deltaY * deltaY >= Settings.wallRadius ** 2) continue
-
-        const centerInside = p[0] > minX && p[0] < maxX && p[1] > minY && p[1] < maxY
-        const tolerance = centerInside ? INSIDE_WALL_TOLERANCE : WALL_STEP_TOLERANCE
-        const playerTop = p[2] - this.sphere.r
-        const isWall = block.topPlane.heightAt(closestX, closestY) < playerTop - tolerance &&
-          block.position[2] > playerTop + 0.01
-        const overCell = deltaX === 0 && deltaY === 0
-
-        if (isWall) {
-          if (this.resolveWallCollision(block, closestX, closestY)) {
-            resolvedAny = true
-          }
-        } else if (overCell && this.resolveTopCollision(block)) {
-          grounded = true
-          this.lastBlock = block
-          this.lastMapN = game.mapN
-          this.lastMapE = game.mapE
-          resolvedAny = true
-        }
-      }
-
-      if (!resolvedAny) break
-    }
-
-    return grounded
+  private syncSphere(): void {
+    const { x, y, foot } = this.body
+    this.sphere.p[0] = x
+    this.sphere.p[1] = y
+    this.sphere.p[2] = this.sphere.r - foot
   }
 
-  update(map: GameMap | null, dt: number, game: GameContext): void {
+  update(dt: number, game: GameContext): void {
+    const body = this.body
+    const velocity = this.velocity
     this.applyMovementInput(dt)
 
-    this.velocity[2] = Math.min(
-      this.velocity[2] + Gravity[2] * Settings.gravity * dt,
-      Settings.maxFallSpeed
-    )
-
-    this.sphere.p[0] += this.velocity[0] * dt
-    this.sphere.p[1] += this.velocity[1] * dt
-    this.sphere.p[2] += this.velocity[2] * dt
-
-    this.grounded = this.resolveCollisions(map, game)
-
-    const horizontalSpeed = Math.hypot(this.velocity[0], this.velocity[1])
+    const horizontalSpeed = Math.hypot(velocity[0], velocity[1])
     if (horizontalSpeed > Settings.maxSpeed) {
       const scale = Settings.maxSpeed / horizontalSpeed
-      this.velocity[0] *= scale
-      this.velocity[1] *= scale
+      velocity[0] *= scale
+      velocity[1] *= scale
     }
+    velocity[2] = Math.min(velocity[2] + Settings.gravity * dt, Settings.maxFallSpeed)
 
-    // changing maps
-    if (this.sphere.p[0] < -4.5) {
-      game.mapN += 1
-      this.sphere.p[0] = 3.5
-      game.setMap(game.mapN, game.mapE)
-    } else if (this.sphere.p[0] > 3.5) {
-      game.mapN -= 1
-      this.sphere.p[0] = -4.5
-      game.setMap(game.mapN, game.mapE)
-    }
-    if (this.sphere.p[1] < -4.5) {
-      game.mapE -= 1
-      this.sphere.p[1] = 3.5
-      game.setMap(game.mapN, game.mapE)
-    } else if (this.sphere.p[1] > 3.5) {
-      game.mapE += 1
-      this.sphere.p[1] = -4.5
-      game.setMap(game.mapN, game.mapE)
-    }
+    body.step(this.worldFor(game), dt)
+    this.changeMap(game)
 
-    if (this.sphere.p[2] > 2.5) {
-      this.velocity[0] = 0
-      this.velocity[1] = 0
-      this.velocity[2] = 0
-      this.grounded = false
-
-      if (this.lastBlock) {
-        this.sphere.p[0] = this.lastBlock.position[0]
-        this.sphere.p[1] = this.lastBlock.position[1]
-        this.sphere.p[2] = this.lastBlock.position[2] - this.lastBlock.height + this.sphere.r
-        game.setMap(this.lastMapN, this.lastMapE)
+    if (body.onSurface) {
+      this.safe = {
+        x: Math.round(body.x),
+        y: Math.round(body.y),
+        foot: body.foot,
+        mapN: game.mapN,
+        mapE: game.mapE
       }
+    } else if (body.foot < RESPAWN_HEIGHT) {
+      const { x, y, foot, mapN, mapE } = this.safe
+      game.setMap(mapN, mapE)
+      body.place(this.worldFor(game), x, y, foot)
     }
 
+    this.syncSphere()
     this.updateSpin(dt)
+  }
+
+  /** Moves to the neighbouring map after crossing the border of the current one. */
+  private changeMap(game: GameContext): void {
+    const body = this.body
+    const stepX = body.x < MAP_MIN - 0.5 ? -1 : body.x > MAP_MAX + 0.5 ? 1 : 0
+    const stepY = body.y < MAP_MIN - 0.5 ? -1 : body.y > MAP_MAX + 0.5 ? 1 : 0
+    if (stepX === 0 && stepY === 0) return
+
+    // Both maps share one coordinate grid, so this does not move the player in the world.
+    body.x -= stepX * MAP_SIZE
+    body.y -= stepY * MAP_SIZE
+    game.setMap(game.mapN - stepX, game.mapE + stepY)
   }
 }
